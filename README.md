@@ -20,11 +20,10 @@ expectations in this guide are calibrated to the spec above.
 > **Status of this guide:** drafted 2026-12-22 against Strata **v0.2.38**
 > (the current GitHub release) and its documentation, plus the official Hermes
 > Agent Windows docs. The RX 9070 XT is a maintainer-tested card for Strata,
-> and Strata publishes Qwen4 numbers on the same GPU architecture (Radeon AI
-> PRO R9700, also `gfx1201`) — but no one has published Qwen4 numbers on a
-> 16 GB 9070 XT yet, so treat the speed section as expectations, not promises.
-> Strata moves fast; when a command disagrees with your install, trust
-> `strata launch --help` and the
+> and two community benchmarks now report measured Qwen4 speeds on a 16 GB
+> RX 9070 XT (December 2026) — see section 11 for those numbers and their
+> caveats. Strata moves fast; when a command disagrees with your install,
+> trust `strata launch --help` and the
 > [release notes](https://github.com/Niko1221/Strata/releases).
 
 ---
@@ -88,11 +87,12 @@ Three pieces, all on your PC:
 **Words you will see, in plain English:**
 
 - **Token** — the unit of text a model reads/writes. Roughly 3/4 of a word.
-  Speed is measured in tokens/s; a "fast" local model writes at tens of
-  tokens per second.
+  Speed is measured in tokens/s; this guide's section 11 has the measured
+  numbers for this exact card (roughly 100–150 tok/s decode).
 - **Context window** — how much text (prompt + conversation + tool output)
-  the model can see at once, in tokens. Hermes needs **at least 64K**, which
-  is why this guide starts Strata with `--context 64k`.
+  the model can see at once, in tokens. Hermes needs **at least 64K**; this
+  guide starts Strata with `--context 128k` so real agent sessions have
+  headroom above that floor.
 - **VRAM vs RAM** — VRAM is the memory on the graphics card (fast, but only
   16 GB here). RAM is the memory in the PC (32 GB here, slower to reach).
 - **Quantization** — storing the model's numbers in fewer bits to make it
@@ -244,9 +244,12 @@ Answer the screens as follows:
 1. **Start:** "Set up from the beginning".
 2. **Model:** Qwen4-35B-A3B → `GSQ-RCO-IQ3_XXS` (check the fits label).
 3. **Folder:** accept the default (it shows free disk space).
-4. **Context:** **64K**. (Hermes needs ≥64K; Qwen4's conversation memory is
-   unusually cheap — only ~0.6 GB at 64K — so 64K is a comfortable floor.
-   See "Optional next steps" for going bigger.)
+4. **Context:** **128K**. (Hermes needs ≥64K to work at all, and its own
+   system prompt + tools eat ~13K tokens of every window, so 64K makes real
+   agent sessions compact constantly. 128K costs almost nothing here: Qwen4's
+   KV cache is int8 at ~10.5 KB/token → ~1.3 GB at 128K, taken from the
+   expert cache rather than RAM — and a 9070 XT community benchmark ran this
+   card stable at 128K. See "Optional next steps" for going bigger.)
 5. **Pictures:** leave on (default). The reader runs on the CPU for a 16 GB
    card and costs a few seconds per picture; turn it off (`--vision off`)
    only if you want to save the 0.9 GB download.
@@ -263,7 +266,7 @@ Answer the screens as follows:
 Equivalent one-shot command if you prefer:
 
 ```powershell
-strata launch --family qwen4-35b-a3b --model GSQ-RCO-IQ3_XXS --context 64k
+strata launch --family qwen4-35b-a3b --model GSQ-RCO-IQ3_XXS --context 128k
 ```
 
 ### What happens next (be patient)
@@ -357,22 +360,22 @@ Replace `<MODEL>` with the exact model id from Step 4 (or from the
 hermes config set model.provider lmstudio
 hermes config set model.base_url http://127.0.0.1:8080/v1
 hermes config set model.default <MODEL>
-hermes config set model.context_length 65536
+hermes config set model.context_length 131072
 hermes config set compression.enabled true
-hermes config set compression.threshold_tokens 32142
-hermes config set auxiliary.compression.context_length 65536
+hermes config set compression.threshold_tokens 66428
+hermes config set auxiliary.compression.context_length 131072
 ```
 
 What these do:
 
 - `model.*` — Hermes talks OpenAI-style to your local Strata server and knows
-  the window is 64K.
-- `compression.*` — when the conversation grows past ~32K tokens, Hermes
+  the window is 128K.
+- `compression.*` — when the conversation grows past ~66K tokens, Hermes
   summarizes it instead of falling off the end of the window. (Hermes's
   system prompt + 20 tools already consume ~13K tokens of every window, so
-  compaction matters on a 64K setup.) `strata connect hermes` prints the
-  exact threshold for your server; 32142 is the value for a 64K server.
-- `auxiliary.compression.context_length` — the same 64K floor for Hermes's
+  compaction matters even at 128K.) `strata connect hermes` prints the exact
+  threshold for your server; 66428 is the value for a 128K server.
+- `auxiliary.compression.context_length` — the same window for Hermes's
   summarizer requests.
 
 ### If your Strata server has an API key
@@ -462,11 +465,26 @@ Good hygiene on a 32 GB machine:
 
 ## 11. What speeds to expect (honestly)
 
-No one has published Qwen4-35B-A3B numbers on a 16 GB RX 9070 XT yet (as of
-this writing). The nearest real measurements, all from Strata's docs:
+**Measured on this exact card** — two community benchmarks report
+Qwen4-35B-A3B on a 16 GB RX 9070 XT (`gfx1201`), both December 2026, both
+listed in Strata's community benchmark index:
 
-**Same GPU architecture, more VRAM** — Radeon AI PRO R9700 (32 GB,
-`gfx1201`), all 10,240 experts resident in VRAM, GSQ-RCO builds, median
+- 2026-12-06, Windows 11, Ryzen 7 9700X (65 W ECO), 31.6 GB RAM, Unsloth
+  UD-IQ3_XXS + BF16 MTP sidecar, 128K context, `--vram-reserve-mib 1280`:
+  **decode 136–146 tok/s**, prefill **~2,200–2,330 tok/s** flat from 12K to
+  117K, first token ~50 s at a 117K prompt, 21/21 requests clean. Read the
+  caveats: the decode figures follow cache-proofed prefills (98.8–99.6%
+  expert-cache hits during decode — best case, not session throughput), and
+  the host was power-capped.
+- Same rig with the gfx12 engine defaults instead of the tuned switch:
+  ~112 tok/s decode, ~1,050 tok/s prefill. One environment switch
+  (`STRATA_ATTN_LANECELL=0`, see Troubleshooting) roughly doubles prefill on
+  this card.
+- 2026-12-05, Linux, Ryzen 7 7800X3D, 96 GB RAM, same card: UD-IQ3_XXS
+  122 tok/s short chat / 155 tok/s agent decode; UD-Q4_K_XL 113 / 147.
+
+**Same architecture, more VRAM (the ceiling)** — Radeon AI PRO R9700 (32 GB,
+`gfx1201`), all 10,240 experts resident in VRAM, ISTA GSQ-RCO builds, median
 decode:
 
 | Build | No draft layer | With MTP draft (`--spec 3`) |
@@ -474,31 +492,29 @@ decode:
 | IQ2_S | ~86-92 tok/s | ~127-154 tok/s |
 | IQ3_XXS | ~85-89 tok/s | ~121-149 tok/s |
 
-**RX 9070 XT (16 GB), older engine and different (Flash-Next) models** — for
-scale only:
+**Older engine, other models (scale only)** — RX 9070 XT, pre-0.1.40:
+Qwen3.8-Flash-Next Q2_0 ~60 tok/s short chat, ~48 at 128K; Coder IQ1_M at
+32K on Windows (engine 0.1.34) ~29 tok/s decode, ~181 tok/s prompt read.
 
-| Workload | Result |
-|---|---|
-| Qwen3.8-Flash-Next Q2_0, short chat (Linux, 47 GB RAM, pre-0.1.40 engine) | ~60 tok/s decode |
-| Same, 128K context | ~48 tok/s |
-| Coder IQ1_M at 32K (Windows, engine 0.1.34) | ~29 tok/s decode, ~181 tok/s prompt read |
-
-**What this means for your machine:** a 16 GB card holds roughly half the
-expert cache of the 32 GB R9700, so more expert work lands on the CPU/RAM
-path and decode will be meaningfully slower than the R9700 rows — plan on
-*tens of tokens per second*, not hundreds, with the MTP draft layer (on by
-default) doing heavy lifting. Prompt reading is fast relative to that. This
-is perfectly comfortable for chat and agent work; it is not cloud-model
-speed, and no quantization choice changes that fundamental.
+**What this means for your machine:** plan on roughly **100–150 tok/s decode**
+for IQ3_XXS-class builds with the MTP draft layer (Strata's default), less
+under heavy multi-turn agent load, and ~1,000–2,300 tok/s prompt reading
+depending on the attention switch. The R9700 rows are the ceiling where every
+expert fits in VRAM; a 16 GB card streams some experts from RAM, so real
+sessions sit below the best case. That is comfortably fast for chat and agent
+work — it is not cloud-model speed, and no quantization choice changes that
+fundamental.
 
 Ways to get the most out of it, in order of impact:
 
 1. Keep the MTP draft layer on (Strata's default).
-2. Run `strata launch --tune quick` — it measures settings on your actual PC.
-3. Model files and the n-gram table on an NVMe SSD, not a hard drive.
-4. If it still feels slow, switch to `GSQ-RCO-IQ2_S` (smaller = less
+2. Set `STRATA_ATTN_LANECELL=0` (Troubleshooting) — about 2× prefill on
+   `gfx1201`.
+3. Run `strata launch --tune quick` — it measures settings on your actual PC.
+4. Model files and the n-gram table on an NVMe SSD, not a hard drive.
+5. If it still feels slow, switch to `GSQ-RCO-IQ2_S` (smaller = less
    VRAM↔RAM↔CPU traffic per token).
-5. Close GPU-hungry apps; the desktop compositor uses VRAM too.
+6. Close GPU-hungry apps; the desktop compositor uses VRAM too.
 
 ---
 
@@ -513,6 +529,8 @@ Ways to get the most out of it, in order of impact:
 | Start appears to hang right after launch on an RX 9000 card | A known cold-start hang, fixed by `STRATA_VERIFY_ASYNC_LAUNCH=1`, which recent Strata sets automatically for `gfx1201`. Run `strata update` and retry. |
 | "no host memory for the experts", or the whole PC freezes/stutters | RAM pressure. Close apps (browser with many tabs, games), restart the model (`strata launch --stop` then `--preset ...`). Strata's memory guard already keeps ~6-7 GB for Windows on a 32 GB machine; it cannot invent more. |
 | Everything is slow | Run `--tune quick`; confirm files are on NVMe; consider `GSQ-RCO-IQ2_S`; watch the monitor (view `1`) for VRAM/RAM thrash while it runs. |
+| Prompt reading stays around ~1,000 tok/s on an RX 9000 card | A measured `gfx1201` quirk: the engine default `STRATA_ATTN_LANECELL=1` (inherited from the R9700, where it helps) costs about half the prefill rate and a fifth of decode on the 9070 XT. Set the engine env var `STRATA_ATTN_LANECELL=0` in Strata's settings and restart the model — the community benchmark measured ~2,300 tok/s with it (on engine 0.1.74; harmless if your engine version ignores it). |
+| First long prompt (~30K+ tokens) crashes with `HIP 719` / `0xC0000005` after you raised `--vram-reserve-mib` above 1280 | Known crash family (#8387): with the CPU prefill share armed, a 1536 MiB reserve fails on long first prompts. Go back to 1280 (the automatic value on 16 GB cards), or set `STRATA_PREFILL_CPU_SHARE=0` to keep a larger reserve. |
 | Hermes: model not found / 404 / unknown provider | `model.default` must match the server's model id *exactly* (Step 4's `/v1/models` output). Re-run `strata connect hermes` and compare. Also confirm the server is running (`strata launch --status`). |
 | Hermes never compacts, or complains about the window | `model.context_length` and `auxiliary.compression.context_length` not set — redo the `hermes config set` commands in Step 6. |
 | Hermes auth errors against a local server | The server has an API key and Hermes doesn't know it: put `OPENAI_API_KEY=*** in `%LOCALAPPDATA%\hermes\.env` (see Step 6). |
@@ -526,10 +544,11 @@ Ways to get the most out of it, in order of impact:
 ## 13. Optional next steps
 
 - **Bigger context.** Qwen4's conversation memory is cheap (hybrid attention:
-  ~0.3 GB of KV at 32K, ~2.6 GB at 256K in int8). On 32 GB RAM, 64K is the
-  comfortable starting point; if the machine stays stable you can re-launch
-  with `--context 128k`. The real constraint is RAM for the expert cache, not
-  the KV cache.
+  ~0.3 GB of KV at 32K, ~2.6 GB at 256K in int8), and this guide's 128K is
+  already proven stable on this card. 256K and up is possible — one
+  community member runs Hermes against Strata at ~256K on a 16 GB-VRAM card —
+  at the cost of a larger expert-cache shortfall. The real constraint on
+  32 GB RAM is expert residency, not the KV cache.
 - **Other builds.** The `strata launch` model step lists everything Strata
   offers for Qwen4-35B-A3B — Unsloth `UD-*` quants, `.strata` tiers
   (Compact/Balanced/Ultra), and SC117's abliterated (uncensored) IQ2_S/IQ3_XXS.
@@ -561,6 +580,10 @@ Verified 2026-12-22 against:
   memory guard #8413, RX 9000 start-hang fix #7915/#7967), and the
   `strata connect` harness source (tested Hermes config, 64K floor,
   ~12.9K-token Hermes overhead).
+- Community benchmarks on a 16 GB RX 9070 XT (`gfx1201`), from Strata's
+  `docs/COMMUNITY_BENCHMARKS.md` and `docs/bench-results/`: the 2026-12-06
+  Windows report (`2026-12-06-community-rx9070xt-qwen4-reserve1280`) and the
+  2026-12-05 Linux report.
 - Hermes Agent official docs: Windows (Native) Guide, Platform Support,
   Local Models.
 - Qwen4-35B-A3B release coverage (Alibaba, Dec 3 2026): 35B-total / ~3B-active
